@@ -200,3 +200,13 @@ def test_rows_from_fake_tables_and_batches(tmp_path):
     assert [r["symbol"] for r in b1 if r["role"] == "candidate"] == ["CCC"]
     assert [r["symbol"] for r in b0 if r["role"] == "control"] == ["WW"]
     assert len(packet.build_packet(a)) <= 600
+
+
+def test_precheck_names_dead_seats_and_budget_scales():
+    from data_council.runner import precheck
+
+    def call(m, p, t):
+        return (None, "410") if m.startswith("dead") else ("READY", "")
+    b = Budget(max_calls=6)
+    healthy, fails = precheck(["ok1", "dead1", "ok2", "dead2"], call, b)
+    assert healthy == ["ok1", "ok2"] and {f["model"] for f in fails} == {"dead1", "dead2"} and b.calls == 4

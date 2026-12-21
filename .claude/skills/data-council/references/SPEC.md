@@ -44,8 +44,16 @@ SUPPORTED / NOT SUPPORTED only if >=3 of 4 valid members agree AND Opus concurs.
 - Batches: the 48 CANDIDATEs sorted by code, 4 per run = 12 runs (b00..b11), each with 4 controls = 8 packets, 371-408 chars each, prompt about 9.5k chars.
 - What the tables say before any model call: of the 48 CANDIDATEs, book_fit FITS 9, IN BETWEEN 31, NOT SCORED 7, CONFLICTS 1; margin-of-safety band >2/3 in 40, NO POSITIVE FCF 7; moat high 40.
 
+## Seats and health (changed 2026-12-21 after model check run 50747942421)
+Measured today (6 chat calls + 1 GET): ONLY `qwen/qwen4-35b-a3b` is callable (200, 1.5 s). `nvidia/nemotron-3-super-120b-a12b`, `deepseek-ai/deepseek-v4.1-flash`, `google/gemma-4-31b-it`, `google/diffusiongemma-26b-a4b-it` = 410 end of life. `minimaxai/minimax-m3.1-flash`: listed, read timeout at 180 s. The 4 seats named earlier are dead; there is no default list now.
+- **Minimum viable council = 3 distinct healthy models, 4 target.** Below 3: no run, no member calls. With exactly 3 healthy, consent needs all 3 (>=3 of 3), so any single dissent = NOT ENOUGH EVIDENCE: say so in the report.
+- **Same model at two temperatures is NOT a member.** Samples of one model share training and blind spots: not independent, cannot count toward consent. Allowed only as a stability check, reported as "1 seat, 2 samples".
+- **Seat-health pre-check:** before any run, 1 cheap call per candidate seat ("reply READY", 200 tokens). Dead or silent seats are counted and named (stage `precheck`), the first 4 healthy sit. Budget per run = candidates + 8 calls, 3 HTTP tries per call (e.g. 6 candidates = 14 calls, cap 42 tries). Pre-check results are written to members.json.
+- **Finding candidates:** (1) books-graph mode `nvidia-catalog`: 1 GET, 0 chat calls; prints only a sorted list of ids and a count to `docs/reports/books-graph/nvidia-catalog-<as_of>.md`. It does NOT say which are retired (listed is not callable; 2026-08-30 probe vs today shows that). (2) I pick <=8 ids from that list by rule: text instruct models, >=20B, different labs from qwen, not embed/rerank/vision/EOL names. (3) Probe them with the existing `nvidia-model-check` job, companies = that id list: N chat calls, owner typed yes with exact list and N. (4) Job `council` then takes the good ones: `companies=<qid>|seats=<id,id,...>`.
+- Fewer than 3 distinct healthy models after the probe: the council is not run. Honest fallback is a single-seat review (qwen alone, labelled "1 model, no consent"), which is a different, weaker product and needs the owner's explicit yes.
+
 ## Pipeline (from design v0, unchanged)
-4 seats (nemotron-3-super, qwen4-35b-a3b, deepseek-v4.1-flash, gemma-4-31b-it; status UNCHECKED until the model check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
+Seats: see "Seats and health" (4 target, 3 minimum, health pre-check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
 Note for S1/S2 with packets: 8 companies per answer means longer replies; S1 max_tokens 2000 may be too small. UNCHECKED, decide at build (budget stays 8 calls).
 
 ## Build order (fake tests only, no network)

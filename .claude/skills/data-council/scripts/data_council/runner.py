@@ -29,6 +29,20 @@ def _ask(call_fn, budget, model, prompt, max_tokens, stage):
     return text, None
 
 
+def precheck(seats, call_fn, budget, tokens=200):
+    """Seat health: ONE cheap call per seat before a run. Returns (healthy seats in order, failures named)."""
+    def one(m):
+        text, fail = _ask(call_fn, budget, m, "Reply with exactly the single word: READY", tokens, "precheck")
+        if fail:
+            return m, fail
+        if "READY" not in text.upper():
+            return m, {"model": m, "stage": "precheck", "reason": "no READY in reply"}
+        return m, None
+    with ThreadPoolExecutor(max_workers=len(seats)) as ex:
+        res = list(ex.map(one, seats))
+    return [m for m, f in res if not f], [f for m, f in res if f]
+
+
 def run_council(question, symbols, known_ids, seats, call_fn, budget=None, seed="0",
                 s1_tokens=2000, s2_tokens=1500):
     budget = budget or Budget()
