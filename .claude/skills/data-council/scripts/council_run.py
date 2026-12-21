@@ -21,7 +21,7 @@ SEATS = ["qwen/qwen4-35b-a3b"]
 N_SEATS, MIN_SEATS = 4, 3
 
 
-def build_inputs(question_path, rows_path, essence_path, seed):
+def build_inputs(question_path, rows_path, essence_path, seed, glossary_path=None):
     """Pure: returns (full question text, symbols, known item ids, packet text)."""
     q = pathlib.Path(question_path).read_text()
     pk, symbols = "", []
@@ -36,7 +36,8 @@ def build_inputs(question_path, rows_path, essence_path, seed):
     if m:
         symbols += [x.strip() for x in m.group(1).split(",") if x.strip()]
     part_a = essence.split("PART A: BOOK ONLY", 1)[-1].split("PART B", 1)[0].strip()
-    text = q + "\n\nESSENCE LIST (the only ids you may cite):\n" + part_a + ("\n\nPACKETS:\n" + pk if pk else "")
+    gloss = pathlib.Path(glossary_path).read_text().strip() if glossary_path and pathlib.Path(glossary_path).exists() else ""
+    text = q + ("\n\nGLOSSARY:\n" + gloss if gloss else "") + "\n\nESSENCE LIST (the only ids you may cite):\n" + part_a + ("\n\nPACKETS:\n" + pk if pk else "")
     return text, symbols, ids, pk
 
 
@@ -57,12 +58,13 @@ def main(argv=None):
     ap.add_argument("--essence", default=str(SKILL / "references" / "book-essence.md"))
     ap.add_argument("--rulebook-dir", default="", help="soic-ladder rulebook dir for the licensed-quote check; blank = check SKIPPED (said out loud)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--glossary", default="", help="optional plain-definitions file (none shipped in this public repo)")
     ap.add_argument("--seed", default="0")
     ap.add_argument("--seats", default=",".join(SEATS), help="candidate ids, best first; up to 4 healthy ones sit, 3 is the minimum")
     ap.add_argument("--min-seats", type=int, default=MIN_SEATS)
     a = ap.parse_args(argv)
     qd = pathlib.Path(a.questions_dir)
-    text, symbols, ids, _ = build_inputs(qd / f"{a.qid}.md", qd / f"{a.qid}.rows.json", a.essence, a.seed)
+    text, symbols, ids, _ = build_inputs(qd / f"{a.qid}.md", qd / f"{a.qid}.rows.json", a.essence, a.seed, a.glossary or None)
     if not a.rulebook_dir:
         print("council: WARNING licensed-quote overlap check SKIPPED (no --rulebook-dir)", file=sys.stderr)
     problems = guard.check_question(text, guard.load_rulebook_quotes(a.rulebook_dir) if a.rulebook_dir else ())
