@@ -38,7 +38,7 @@ def test_packet_cap_and_shortlist_deterministic():
     row = {"symbol": "AAA", "ladder_verdict": "CANDIDATE", "gates": "G0 pass", "pointers": "p" * 900}
     assert len(packet.build_packet(row)) <= 600
     rows = ([{"symbol": f"C{i}", "ladder_verdict": "CANDIDATE", "steady_earnings": "steady"} for i in range(10)] +
-            [{"symbol": f"W{i}", "ladder_verdict": "WATCH", "roce_level": "high"} for i in range(10)] +
+            [{"symbol": f"W{i}", "ladder_verdict": "WATCH", "book_fit": "CONFLICTS", "roce_level": "high"} for i in range(10)] +
             [{"symbol": "NM", "ladder_verdict": "CANDIDATE"}])
     a = packet.build_shortlist(rows, seed=1)
     b = packet.build_shortlist(list(reversed(rows)), seed=1)
@@ -168,3 +168,35 @@ def test_standalone_nvidia_call_counts_tries_and_hides_key():
     assert call("m", "p", 10) == ("hi", "") and b.attempts == 2
     nokey = make_call_fn(Budget(), post_fn=post, api_key="")
     assert nokey("m", "p", 10) == (None, "no_api_key")
+
+
+def test_rows_from_fake_tables_and_batches(tmp_path):
+    import csv
+    import sqlite3
+    from data_council import rows as R
+    db = tmp_path / "p.db"
+    con = sqlite3.connect(db)
+    con.execute("create table book_company_latest(code, metric, value, value_num)")
+    con.executemany("insert into book_company_latest values(?,?,?,?)", [
+        ("AAA", "p4_class", "steady", None), ("AAA", "v23_weighted_tier", "FITS", None),
+        ("AAA", "v23_is_lender", "False", None), ("WW", "v23_weighted_tier", "CONFLICTS", None),
+        ("WW", "p4_class", "mixed", None), ("CCC", "p4_class", "steady", None), ("AAA", "moat_roce_median5", None, 21.0)])
+    con.commit(); con.close()
+    csvp = tmp_path / "l.csv"
+    with open(csvp, "w", newline="") as f:
+        w = csv.writer(f); w.writerow(["Company", "Verdict", "G0", "G1", "G3", "G8"])
+        w.writerow(["AAA", "CANDIDATE", "PASS", "PASS", "PASS", "PASS"]); w.writerow(["WW", "WATCH", "FAIL", "PASS", "PASS", "FAIL"])
+        w.writerow(["CCC", "CANDIDATE", "PASS", "PASS", "PASS", "PASS"])
+    ms = ["p4_class", "v23_weighted_tier", "v23_is_lender"]
+    p = R.read_metrics(db, ms)
+    d = R.read_metrics(db, ["moat_roce_median5"])
+    allrows = R.make_rows(R.read_ladder(csvp), p, d)
+    a = next(r for r in allrows if r["symbol"] == "AAA")
+    assert a["steady_earnings"] == "steady" and a["book_fit"] == "FITS" and a["roce_level"] == "21" and a["lender"] is False
+    assert "CCC" in [r["symbol"] for r in allrows]
+    b0 = packet.build_shortlist(allrows, "s", n_candidates=1, n_controls=1, batch=0)
+    b1 = packet.build_shortlist(allrows, "s", n_candidates=1, n_controls=1, batch=1)
+    assert [r["symbol"] for r in b0 if r["role"] == "candidate"] == ["AAA"]
+    assert [r["symbol"] for r in b1 if r["role"] == "candidate"] == ["CCC"]
+    assert [r["symbol"] for r in b0 if r["role"] == "control"] == ["WW"]
+    assert len(packet.build_packet(a)) <= 600

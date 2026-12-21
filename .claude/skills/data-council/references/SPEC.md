@@ -19,7 +19,7 @@ Review: is the data we pulled enough to say "these companies are worth investing
 - Packet per company <=600 chars, built by code on the VPS: ladder verdict + gates; 6 columns (steady earnings, price vs own P/E history, cash-flow label, sales vs economy, ROCE level, v23 book-fit); MISSING list; pointers (file, field).
 - Raw: pointers + code-derived counts only (announcements in window, transcript present Y/N, page present Y/N). Members are told "raw not read by you".
 - Guard cap for council prompts: 12000 chars (was 6000; 10000 in the owner grill, raised because essence list 5117 + 8 packets 4800 + question does not fit 10000; owner to confirm). Packet files committed under docs/council/results/<run>/ so Opus reads them read-only. Raw pages are not in the cloud.
-- Column names in book_company_read: UNCHECKED, read at build.
+- Column names: resolved, see Data sources.
 
 ## (d) Book backing (strict)
 Each reason carries exactly one tag:
@@ -33,6 +33,16 @@ SUPPORTED / NOT SUPPORTED only if >=3 of 4 valid members agree AND Opus concurs.
 
 ## (f)(g) Fixed LIMITS block (code prepends to every prompt; test enforces)
 1 Bars are ours; a failed bar is not a wrong book. 2 Some labels are base-rate-only. 3 Universe = survivor-only NIFTY500 as of 2026-08-30. 4 Per-company tables not yet in claims DB. 5 Missing: tangible book, cash, holdco stakes, FCF level vs market cap, 13-week drop, dated news, management quality. 6 Gate v2 = two graders = one opinion. 7 Advice only; no buy/sell/hold; Kite read-only; no threshold or verdict change. 8 Every claim cites a packet field or essence id, else UNCHECKED.
+
+## Data sources (resolved 2026-12-21; read and counted today, not recalled)
+- Parag table `book_company_read`: SQLite on branch `claude/parag-company-test-prereg-draft`, `docs/idea/parag-company-test/results/book-company-read.db` (9.6 MB). Counted: 26,716 rows, 500 companies, 80 metrics, all as-of 2026-08-30. Matches the planner numbers.
+- Dhandho table: branch `claude/dhandho-company-test-builder`, `docs/idea/dhandho-company-test/results/dhandho-company-read.db` (2.7 MB). Counted: 6,958 rows, 439 companies, 17 metrics, as-of 2026-08-30. Matches.
+- Both: same schema, view `book_company_latest`. NOT on main (owner rule). Not in the claims DB. Whether the VPS holds copies: UNCHECKED, and not needed: rows are built offline here by `scripts/council_build_rows.py` and committed as `docs/council/questions/<id>.rows.json` on the run branch.
+- Ladder verdict: committed `docs/reports/ladder-table-2026-08-29.csv`: 500 rows = CANDIDATE 48, WATCH 413, INSUFFICIENT 39. All 48 CANDIDATEs are in both book tables. File is dated 08-29, tables 08-30: same snapshot UNCHECKED, said in every question.
+- Packet columns (9; real metric names in `src/soic_ladder/council/rows.py`): steady_earnings (p4_class), pe_vs_history (labels_F3 + labels_own_band_position), cashflow_label (labels_F1), sales_vs_economy (v24_l2_class), book_fit (v23_weighted_tier), roce_level (moat_moat_class + moat_roce_median5), mos_band, drawdown_class, operating_years; plus LENDER flag (v23_is_lender; 1 of 48 CANDIDATEs). Measured for the 48 CANDIDATEs: 36 to 48 each (p4_class 36, roce 44, sales_vs_economy 44, mos 47, rest 48).
+- Controls (refined from "or" to "and"): ladder WATCH AND book_fit CONFLICTS (28 of 413 WATCH). Role hidden from members.
+- Batches: the 48 CANDIDATEs sorted by code, 4 per run = 12 runs (b00..b11), each with 4 controls = 8 packets, 371-408 chars each, prompt about 9.5k chars.
+- What the tables say before any model call: of the 48 CANDIDATEs, book_fit FITS 9, IN BETWEEN 31, NOT SCORED 7, CONFLICTS 1; margin-of-safety band >2/3 in 40, NO POSITIVE FCF 7; moat high 40.
 
 ## Pipeline (from design v0, unchanged)
 4 seats (nemotron-3-super, qwen4-35b-a3b, deepseek-v4.1-flash, gemma-4-31b-it; status UNCHECKED until the model check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
