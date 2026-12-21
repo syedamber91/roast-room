@@ -22,7 +22,12 @@ from data_council.runner import chairman_input, run_council  # noqa: E402
 SEATS = ["qwen/qwen4-35b-a3b", "thinkingmachines/inkling-2-small", "poolside/laguna-xs-2.1", "nvidia/nemotron-3.5-lightning-30b-a3b"]
 RESERVES = ["thinkingmachines/inkling-2-mini", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"]
 N_SEATS, MIN_SEATS = 4, 3
-S1_TOKENS, S2_TOKENS, PRECHECK_TOKENS = 6000, 4000, 1000  # reasoning models burn tokens before the answer; empty content + finish=length is named "length"
+# Pilots 1-2: reasoning models hit finish=length with ZERO content at 6000/8000 (inkling-mini 20.5k reasoning chars, lightning 29.9k). 16000 for both stages (owner, 2026-12-21).
+# Risk: a longer generation can pass the 180 s read timeout (non-streaming). UNCHECKED.
+S1_TOKENS, S2_TOKENS = 16000, 16000
+TOKEN_OVERRIDES = {}
+# Per-model extra request fields, e.g. a switch that turns reasoning off. None known for these models: UNCHECKED, needs a 1-call probe each.
+EXTRA_BODY = {}  # reasoning models burn tokens before the answer; empty content + finish=length is named "length"
 
 
 def build_inputs(question_path, rows_path, essence_path, seed, glossary_path=None):
@@ -35,7 +40,7 @@ def build_inputs(question_path, rows_path, essence_path, seed, glossary_path=Non
         symbols = [r["symbol"] for r in short]
         pk = "\n\n".join(f"{packet.build_packet(r)} (role hidden)" for r in short)
     essence = pathlib.Path(essence_path).read_text()
-    ids = tags.essence_ids(essence)
+    ids = tags.essence_ids_by_point(essence)  # {point: ids}: a tag must cite an id that sits under its own point
     m = re.search(r"^ITEMS:\s*(.+)$", q, flags=re.M)  # a question may list its own items (e.g. P1,P2 for essence points)
     if m:
         symbols += [x.strip() for x in m.group(1).split(",") if x.strip()]
@@ -49,6 +54,12 @@ def report(members, qid):
     lines = [f"# Council run {qid}", "", f"status: {members['status']}  S1 {members['s1_ok']}  S2 {members['s2_ok']}  "
              f"calls {members['calls']}  http attempts {members['http_attempts']}", "", "## Failures (counted, named)"]
     lines += [f"- {f['model']} {f['stage']}: {f['reason']}" for f in members["failures"]] or ["- none"]
+    if members["status"].startswith("ADVISORY"):
+        lines += ["", "## ADVISORY, NOT CONSENT: side by side (no Opus verdicts)"]
+        short = {m: m.split("/")[-1] for m in members["verdicts"]}
+        for sym in members.get("consent", {}):
+            vs = {short[m]: v[sym]["verdict"] for m, v in members["verdicts"].items() if sym in v}
+            lines.append(f"- {sym}: " + "; ".join(f"{k}={v}" for k, v in vs.items()) + (" (agree)" if len(set(vs.values())) == 1 and len(vs) > 1 else " (split or single)"))
     lines += ["", "## Member consent (Opus must still concur)"]
     lines += [f"- {s}: {c['verdict']} ({c['note']})" for s, c in members.get("consent", {}).items()] or ["- n/a"]
     lines += ["", f"Mean rank (lower better): {members.get('mean_rank', {})}", "", "Advice only. Never changes a threshold or verdict."]
@@ -82,31 +93,21 @@ def main(argv=None):
         print(f"council: {len(cands) + len(reserves)} candidate seats < minimum {a.min_seats}; 0 calls made", file=sys.stderr)
         return 2
     from data_council.nvidia_call import make_call_fn
-    from data_council.runner import precheck
-    total = len(cands) + len(reserves) + 8  # worst case: every candidate checked, then 8 council calls
+    seats, reserves = cands[:N_SEATS], cands[N_SEATS:] + reserves
+    total = len(seats) + min(len(reserves), len(seats)) + len(seats)  # S1 seats + backfills (each failure needs a reserve) + S2 per answer
     budget = Budget(max_calls=total, max_attempts=3 * total)
-    call_fn = make_call_fn(budget)
-    healthy, pre_fail = precheck(cands, call_fn, budget, PRECHECK_TOKENS)
-    if len(healthy) < N_SEATS and reserves:  # reserves are checked only when a primary is dead
-        h2, f2 = precheck(reserves, call_fn, budget, PRECHECK_TOKENS)
-        healthy, pre_fail = healthy + h2, pre_fail + f2
-    seats = healthy[:N_SEATS]
-    if len(seats) < a.min_seats:
-        members = {"status": f"FAILED: {len(seats)} healthy seats < {a.min_seats}", "failures": pre_fail, "s1_ok": "0/0", "s2_ok": "0/0",
-                   "calls": budget.calls, "http_attempts": budget.attempts, "answers": {}, "verdicts": {}, "rankings": {}}
-    else:
-        members = run_council(text, symbols, ids, seats, call_fn, budget, a.seed, S1_TOKENS, S2_TOKENS)
-        members["failures"] = pre_fail + members["failures"]
-        members["calls"], members["http_attempts"] = budget.calls, budget.attempts
-    members["seats_sat"] = seats
-    members["precheck_candidates"] = cands
+    call_log = []
+    call_fn = make_call_fn(budget, log=call_log, extra_by_model=EXTRA_BODY)
+    members = run_council(text, symbols, ids, seats, call_fn, budget, a.seed, S1_TOKENS, S2_TOKENS, TOKEN_OVERRIDES, reserves)
+    members["call_log"] = call_log
+    members["candidates"] = cands + reserves
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "members.json").write_text(json.dumps(members, indent=1))
     (out / "report.md").write_text(report(members, a.qid))
-    if members["status"] == "OK":
+    if members["status"] == "OK":  # advisory / failed runs get NO chairman input: no Opus verdicts without consent
         (out / "chairman_input.json").write_text(json.dumps(chairman_input(members, a.seed), indent=1))
-    return 0 if members["status"] == "OK" else 1
+    return 0 if members["status"].startswith(("OK", "ADVISORY")) else 1
 
 
 if __name__ == "__main__":

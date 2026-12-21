@@ -148,7 +148,7 @@ def test_pilot_question_builds_passes_guard_and_has_17_items():
     text, symbols, ids, _ = cr.build_inputs(skill / "questions/q-books-essence-01.md", None,
                                             skill / "references/book-essence.md", "s")
     assert symbols == [f"P{i}" for i in range(1, 18)]
-    assert "CH12#rule-1" in ids and "ESSENCE LIST" in text
+    assert "CH12#rule-1" in ids[3] and "ESSENCE LIST" in text
     assert guard.check_question(text) == [], guard.check_question(text)
     assert "PACKETS:" not in text
 
@@ -219,4 +219,45 @@ def test_default_seats_are_four_distinct_labs_max_two_nvidia():
     cr = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cr)
     assert len(cr.SEATS) == 4 and len(set(cr.SEATS)) == 4 and sum(s.startswith("nvidia/") for s in cr.SEATS) <= 2
-    assert cr.S1_TOKENS >= 6000 and cr.PRECHECK_TOKENS >= 1000
+    assert cr.S1_TOKENS == 16000 and cr.S2_TOKENS == 16000 and cr.TOKEN_OVERRIDES == {}
+
+
+def test_backfill_replaces_each_failed_seat_from_reserves_in_order():
+    calls = []
+
+    def call(m, p, t):
+        calls.append(m)
+        if m in ("s2", "s3"):
+            return None, "529"
+        return _good(m, p, t)
+    out = run_council("q", SYMS, IDS, ["s1", "s2", "s3", "s4"], call, Budget(max_calls=10), "s", reserves=["r1", "r2", "r3"])
+    assert out["backfilled"] == ["r1", "r2"] and out["seats_sat"] == ["s1", "s2", "s3", "s4", "r1", "r2"]
+    assert "r3" not in calls and out["s1_ok"] == "4/6" and out["status"] == "OK"
+    assert {f["model"] for f in out["failures"]} == {"s2", "s3"}
+    assert out["calls"] == 10  # 6 S1 + 4 S2
+
+
+def test_backfill_chains_when_a_reserve_also_fails_and_stops_when_reserves_run_out():
+    def call(m, p, t):
+        return (None, "x") if m != "s1" else _good(m, p, t)
+    out = run_council("q", SYMS, IDS, ["s1", "s2"], call, Budget(), "s", reserves=["r1"])
+    assert out["seats_sat"] == ["s1", "s2", "r1"] and out["status"].startswith("FAILED")
+    assert out["calls"] == 3
+
+
+def test_two_answers_is_advisory_no_s2_and_three_runs_s2():
+    def call(m, p, t):
+        return (None, "x") if m in ("s3", "s4") else _good(m, p, t)
+    adv = run_council("q", SYMS, IDS, ["s1", "s2", "s3", "s4"], call, Budget(), "s")
+    assert adv["status"].startswith("ADVISORY, NOT CONSENT") and adv["calls"] == 4 and adv["rankings"] == {}
+    three = run_council("q", SYMS, IDS, ["s1", "s2", "s3", "s4"], lambda m, p, t: (None, "x") if m == "s4" else _good(m, p, t), Budget(), "s")
+    assert three["status"] == "OK" and three["calls"] == 4 + 3
+
+
+def test_s1_prompt_has_worked_examples_with_a_real_id_and_the_rejected_forms():
+    from data_council.runner import s1_format
+    f = s1_format(["AAA", "BBB"], {3: {"CH12#rule-2", "CH12#rule-1"}, 1: {"CH02#framework-1"}})
+    assert "<SYMBOL> | SUPPORTED | BOOK:1 CH02#framework-1 |" in f and "<SYMBOL> | NOT ENOUGH EVIDENCE | DATA-ONLY |" in f
+    assert "AAA |" not in f and "BBB |" not in f
+    assert "'BOOK:D 1'" in f and "no id" in f and "invent numbers" in f
+    assert "BOOK:1 " not in s1_format([], set()).split("Format examples")[1]  # no ids known: no BOOK example, no crash

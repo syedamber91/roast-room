@@ -67,6 +67,15 @@ Measured today (6 chat calls + 1 GET): ONLY `qwen/qwen4-35b-a3b` is callable (20
 - **Tokens (reasoning models burn tokens before the answer):** S1 max_tokens 6000, S2 4000, pre-check 1000 (was 200: too small for a reasoning model). Empty content with finish=length is named "length", never silently dropped. Timeout 180 s per call, 3 tries. Prompt 8-12k chars = about 3k input tokens, so not the problem; thinking is. Real answer quality and reasoning burn: UNCHECKED until the first run.
 - **Calls per run:** 4 pre-check + 4 S1 + 4 S2 = 12 when all primaries are healthy; 14 if any primary is dead (both reserves are then checked). Hard cap = candidates + 8 calls, 3 tries each (42 tries max). Job ceiling 45 min.
 
+## Flow v2 (2026-12-21, after pilots 1-2; supersedes the pre-check parts above)
+- **No pre-check.** It predicted nothing (qwen passed it, then timed out on S1). Dead ids fail S1 and are replaced.
+- **S1 with backfill:** top 4 seats answer in parallel. Each failed seat is replaced, in order, by the next reserve (rounds until none fail or reserves run out). Reserves: inkling-2-mini, nemotron-3-nano-omni.
+- **S2 only with >=3 answers.** 2 answers = `ADVISORY, NOT CONSENT`: S2 skipped, report shows a side-by-side table, NO Opus verdicts, no chairman input. <2 answers = FAILED.
+- **Calls:** S1 4 + backfills (<=2) + S2 (one per answer, <=4) = 8 to 10. Hard cap 10 calls, 30 HTTP tries (3 per call). Advisory run = 4 to 6 calls.
+- **Tokens:** S1 16000, S2 16000 (was 6000/4000 + a lightning override). Reasoning models spent 5k-8k tokens before any content; both `length` stops had 0 content chars. Risk: longer generations vs the 180 s non-streaming read timeout (UNCHECKED; streaming not built).
+- **S1 prompt:** two worked FORMAT examples (placeholder `<SYMBOL>`, a real essence id), the rejected forms named (`BOOK:D 1`, `BOOK:3` with no id, `UNCHECKED`, an id from another point), and "no invented numbers or thresholds".
+- **Log:** call_log now has `secs` per call (all tries).
+
 ## Pipeline (from design v0, unchanged)
 Seats: see "Seats and health" (4 target, 3 minimum, health pre-check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
 Note for S1/S2 with packets: 8 companies per answer means longer replies; S1 max_tokens 2000 may be too small. UNCHECKED, decide at build (budget stays 8 calls).

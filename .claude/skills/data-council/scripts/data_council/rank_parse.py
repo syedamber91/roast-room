@@ -9,7 +9,11 @@ def parse_ranking(text, labels):
     if not text or "FINAL RANKING:" not in text:
         return None
     block = text.rsplit("FINAL RANKING:", 1)[1]
-    got = re.findall(r"^\s*\d+\.\s*(X\d+|[A-Z])\s*$", block, flags=re.M)
+    got = []
+    for line in block.splitlines():  # tolerant of "1. X2", "1) **X2**", "2. Response X1 (worse)"; strict on the final set
+        m = re.match(r"^\s*(?:\d+\s*[.)]\s*)?[*_`>\-\s]*(?:Response\s+)?(X\d+|[A-Z])\b", line)
+        if m:
+            got.append(m.group(1))
     return got if sorted(got) == sorted(labels) else None
 
 
@@ -29,7 +33,7 @@ def parse_verdicts(text, symbols, known_ids):
         else:
             ok, kind = check_tag(tag, known_ids)
             if not ok:
-                problems.append(f"{sym}: bad tag")
+                problems.append(f"{sym}: bad tag ({kind})")
             else:
                 out[sym] = {"verdict": verdict, "tag_kind": kind, "reason": reason[:300]}
     for s in symbols:
