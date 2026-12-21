@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Run one council question: S1 answer + S2 anonymous rank on 4 free NVIDIA models. No Opus here.
+Writes members.json, chairman_input.json, packets.txt, report.md under --out. Exit 2 = guard refused (0 calls),
+1 = run FAILED, 0 = ok. Key from env / $SOIC_ROOT/.env at call time, never printed."""
+import argparse
+import json
+import pathlib
+import re
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+SKILL = HERE.parent
+sys.path.insert(0, str(HERE))
+from data_council import guard, packet, tags  # noqa: E402
+from data_council.budget import Budget  # noqa: E402
+from data_council.runner import chairman_input, run_council  # noqa: E402
+
+SEATS = ["nvidia/nemotron-3-super-120b-a12b", "qwen/qwen4-35b-a3b",
+         "deepseek-ai/deepseek-v4.1-flash", "google/gemma-4-31b-it"]  # status UNCHECKED until nvidia-model-check
+
+
+def build_inputs(question_path, rows_path, essence_path, seed):
+    """Pure: returns (full question text, symbols, known item ids, packet text)."""
+    q = pathlib.Path(question_path).read_text()
+    pk, symbols = "", []
+    if rows_path and pathlib.Path(rows_path).exists():
+        rows = json.loads(pathlib.Path(rows_path).read_text())
+        short = packet.build_shortlist(rows, seed)
+        symbols = [r["symbol"] for r in short]
+        pk = "\n\n".join(f"{packet.build_packet(r)} (role hidden)" for r in short)
+    essence = pathlib.Path(essence_path).read_text()
+    ids = tags.essence_ids(essence)
+    m = re.search(r"^ITEMS:\s*(.+)$", q, flags=re.M)  # a question may list its own items (e.g. P1,P2 for essence points)
+    if m:
+        symbols += [x.strip() for x in m.group(1).split(",") if x.strip()]
+    part_a = essence.split("PART A: BOOK ONLY", 1)[-1].split("PART B", 1)[0].strip()
+    text = q + "\n\nESSENCE LIST (the only ids you may cite):\n" + part_a + ("\n\nPACKETS:\n" + pk if pk else "")
+    return text, symbols, ids, pk
+
+
+def report(members, qid):
+    lines = [f"# Council run {qid}", "", f"status: {members['status']}  S1 {members['s1_ok']}  S2 {members['s2_ok']}  "
+             f"calls {members['calls']}  http attempts {members['http_attempts']}", "", "## Failures (counted, named)"]
+    lines += [f"- {f['model']} {f['stage']}: {f['reason']}" for f in members["failures"]] or ["- none"]
+    lines += ["", "## Member consent (Opus must still concur)"]
+    lines += [f"- {s}: {c['verdict']} ({c['note']})" for s, c in members.get("consent", {}).items()] or ["- n/a"]
+    lines += ["", f"Mean rank (lower better): {members.get('mean_rank', {})}", "", "Advice only. Never changes a threshold or verdict."]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--qid", required=True)
+    ap.add_argument("--questions-dir", default=str(SKILL / "questions"))
+    ap.add_argument("--essence", default=str(SKILL / "references" / "book-essence.md"))
+    ap.add_argument("--rulebook-dir", default="", help="soic-ladder rulebook dir for the licensed-quote check; blank = check SKIPPED (said out loud)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seed", default="0")
+    ap.add_argument("--seats", default=",".join(SEATS))
+    a = ap.parse_args(argv)
+    qd = pathlib.Path(a.questions_dir)
+    text, symbols, ids, _ = build_inputs(qd / f"{a.qid}.md", qd / f"{a.qid}.rows.json", a.essence, a.seed)
+    if not a.rulebook_dir:
+        print("council: WARNING licensed-quote overlap check SKIPPED (no --rulebook-dir)", file=sys.stderr)
+    problems = guard.check_question(text, guard.load_rulebook_quotes(a.rulebook_dir) if a.rulebook_dir else ())
+    if problems:
+        print("council: guard refused; 0 calls made:", *problems, sep="\n  ", file=sys.stderr)
+        return 2
+    from data_council.nvidia_call import make_call_fn
+    budget = Budget()
+    members = run_council(text, symbols, ids, a.seats.split(","), make_call_fn(budget), budget, a.seed)
+    out = pathlib.Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "members.json").write_text(json.dumps(members, indent=1))
+    (out / "report.md").write_text(report(members, a.qid))
+    if members["status"] == "OK":
+        (out / "chairman_input.json").write_text(json.dumps(chairman_input(members, a.seed), indent=1))
+    return 0 if members["status"] == "OK" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,170 @@
+"""Council v0 tests. Fake call_fn only: no network, no NVIDIA."""
+import json
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from data_council import guard, packet, tags
+from data_council.anonymise import chairman_view, rank_view
+from data_council.budget import Budget
+from data_council.consent import member_consent
+from data_council.limits import LIMITS, with_limits
+from data_council.rank_parse import parse_ranking, parse_verdicts
+from data_council.runner import chairman_input, run_council
+
+IDS = {"CH12#rule-1", "CH09#framework-1"}
+SEATS = ["m1", "m2", "m3", "m4"]
+SYMS = ["AAA", "BBB"]
+
+
+def test_guard_ok_and_refusals():
+    assert guard.check_question("short paraphrase, items CH12#rule-1") == []
+    assert guard.check_question("x" * 12001)
+    assert guard.check_question("key nvapi-ABCDEFGH12345678")
+    assert guard.check_question('he said "' + "word " * 30 + '" end')
+    assert guard.check_question("> " + "word " * 30)
+    assert guard.check_question('see "quote": here')
+    q = "the quick brown fox jumps over the lazy dog again and again today"
+    assert guard.check_question("intro " + q + " outro", licensed_quotes=[q])
+
+
+def test_limits_always_prepended():
+    p = with_limits("hello")
+    assert p.startswith(LIMITS) and "Kite read-only" in p and "NOT read raw" in p
+
+
+def test_packet_cap_and_shortlist_deterministic():
+    row = {"symbol": "AAA", "ladder_verdict": "CANDIDATE", "gates": "G0 pass", "pointers": "p" * 900}
+    assert len(packet.build_packet(row)) <= 600
+    rows = ([{"symbol": f"C{i}", "ladder_verdict": "CANDIDATE", "steady_earnings": "steady"} for i in range(10)] +
+            [{"symbol": f"W{i}", "ladder_verdict": "WATCH", "roce_level": "high"} for i in range(10)] +
+            [{"symbol": "NM", "ladder_verdict": "CANDIDATE"}])
+    a = packet.build_shortlist(rows, seed=1)
+    b = packet.build_shortlist(list(reversed(rows)), seed=1)
+    assert a == b and len(a) == 8
+    assert sum(r["role"] == "control" for r in a) == 4 and "NM" not in [r["symbol"] for r in a]
+
+
+def test_tags():
+    assert tags.check_tag("BOOK:3 CH12#rule-1", IDS) == (True, "BOOK")
+    assert tags.check_tag("BOOK:3 CH99#rule-9", IDS)[0] is False
+    assert tags.check_tag("DATA-ONLY", IDS)[0] and tags.check_tag("UNBACKED", IDS)[0]
+    assert tags.check_tag("because", IDS)[0] is False
+
+
+def test_anonymise_excludes_own_and_is_seeded():
+    ans = {m: f"text-{m}" for m in SEATS}
+    v1, map1 = rank_view(ans, "m1", "s")
+    assert "m1" not in map1.values() and len(v1) == 3
+    assert rank_view(ans, "m1", "s")[1] == map1
+    assert set(chairman_view(ans, "s")[1].values()) == set(SEATS)
+
+
+def test_parse_ranking_strict():
+    labs = ["X1", "X2", "X3"]
+    assert parse_ranking("blah\nFINAL RANKING:\n1. X2\n2. X1\n3. X3", labs) == ["X2", "X1", "X3"]
+    assert parse_ranking("FINAL RANKING:\n1. X2\n2. X2\n3. X3", labs) is None
+    assert parse_ranking("FINAL RANKING:\n1. X1\n2. X2", labs) is None
+    assert parse_ranking("no marker 1. X1", labs) is None
+
+
+def test_parse_verdicts_rejects_bad_lines():
+    txt = "AAA | SUPPORTED | BOOK:3 CH12#rule-1 | ok\nBBB | MAYBE | DATA-ONLY | x\nZZZ | SUPPORTED | DATA-ONLY | y"
+    out, probs = parse_verdicts(txt, SYMS, IDS)
+    assert list(out) == ["AAA"] and any("BBB" in p for p in probs) and any("ZZZ" in p for p in probs)
+
+
+def test_consent_rule():
+    pm = {m: {"AAA": {"verdict": "SUPPORTED"}} for m in ["m1", "m2", "m3"]}
+    pm["m4"] = {"AAA": {"verdict": "NOT SUPPORTED"}}
+    assert member_consent(pm, "AAA")["verdict"] == "SUPPORTED"
+    pm["m3"]["AAA"]["verdict"] = "NOT SUPPORTED"
+    assert member_consent(pm, "AAA")["verdict"] == "NOT ENOUGH EVIDENCE"
+    assert member_consent({"m1": pm["m1"], "m2": pm["m2"]}, "AAA")["note"].startswith("fewer than 3")
+
+
+def _good(model, prompt, max_tokens):
+    if "FINAL RANKING" in prompt:
+        labs = sorted({w.strip(":") for w in prompt.split() if w.strip(":").startswith("X") and w.strip(":")[1:].isdigit()})
+        return "scores\nFINAL RANKING:\n" + "\n".join(f"{i + 1}. {l}" for i, l in enumerate(labs)), ""
+    return "AAA | SUPPORTED | BOOK:3 CH12#rule-1 | r\nBBB | NOT SUPPORTED | DATA-ONLY | r", ""
+
+
+def test_full_run_counts_and_chairman_input_has_no_names():
+    b = Budget()
+    out = run_council("q", SYMS, IDS, SEATS, _good, b, seed="s")
+    assert out["status"] == "OK" and out["calls"] == 8 and out["s1_ok"] == "4/4" and out["s2_ok"] == "4/4"
+    assert out["consent"]["AAA"]["verdict"] == "SUPPORTED"
+    ci = chairman_input(out, "s")
+    blob = json.dumps(ci)
+    assert not any(m in blob for m in SEATS) and len(ci["answers"]) == 4
+
+
+def test_failures_counted_and_named():
+    def flaky(model, prompt, mt):
+        if model == "m2":
+            return None, "503"
+        if model == "m3" and "FINAL RANKING" not in prompt:
+            return "  ", ""
+        return _good(model, prompt, mt)
+    out = run_council("q", SYMS, IDS, SEATS, flaky, Budget(), seed="s")
+    names = {(f["model"], f["stage"]) for f in out["failures"]}
+    assert ("m2", "S1") in names and ("m3", "S1") in names
+    assert out["s1_ok"] == "2/4" and out["consent"]["AAA"]["verdict"] == "NOT ENOUGH EVIDENCE"
+    ci = chairman_input(out, "s")
+    assert {f["model"] for f in ci["failed_members"]} >= {"m2", "m3"}
+
+
+def test_too_few_answers_fails_and_skips_s2():
+    out = run_council("q", SYMS, IDS, SEATS, lambda m, p, t: (None, "boom"), Budget(), seed="s")
+    assert out["status"].startswith("FAILED") and out["calls"] == 4
+
+
+def test_call_cap_hard():
+    b = Budget(max_calls=5)
+    out = run_council("q", SYMS, IDS, SEATS, _good, b, seed="s")
+    assert b.calls == 5 and any(f["reason"] == "cap" for f in out["failures"])
+
+
+def test_attempt_cap_wrapper():
+    b = Budget(max_attempts=2)
+    post = b.counting_post(lambda *a, **k: {})
+    post(); post()
+    try:
+        post()
+        assert False
+    except Exception as e:
+        assert "attempt cap" in str(e)
+
+
+def test_pilot_question_builds_passes_guard_and_has_17_items():
+    import importlib.util
+    here = pathlib.Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("council_run", here / "council_run.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+    skill = here.parent
+    text, symbols, ids, _ = cr.build_inputs(skill / "questions/q-books-essence-01.md", None,
+                                            skill / "references/book-essence.md", "s")
+    assert symbols == [f"P{i}" for i in range(1, 18)]
+    assert "CH12#rule-1" in ids and "ESSENCE LIST" in text
+    assert guard.check_question(text) == [], guard.check_question(text)
+    assert "PACKETS:" not in text
+
+
+def test_standalone_nvidia_call_counts_tries_and_hides_key():
+    import urllib.error
+    from data_council.nvidia_call import make_call_fn
+    b = Budget(max_attempts=5)
+    seq = iter([urllib.error.HTTPError("u", 503, "x", {}, None), {"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}])
+
+    def post(url, headers, payload, timeout):
+        r = next(seq)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    call = make_call_fn(b, post_fn=post, sleep_fn=lambda s: None, api_key="SECRETKEY")
+    assert call("m", "p", 10) == ("hi", "") and b.attempts == 2
+    nokey = make_call_fn(Budget(), post_fn=post, api_key="")
+    assert nokey("m", "p", 10) == (None, "no_api_key")

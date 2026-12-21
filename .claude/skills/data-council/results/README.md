@@ -1,0 +1,1 @@
+Council outputs (members.json, chairman_input.json, report.md, collation.md) land here. Git-ignored on purpose: this repo is public and the packets hold per-company numbers. Owner can lift the ignore.
