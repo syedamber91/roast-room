@@ -76,6 +76,12 @@ Measured today (6 chat calls + 1 GET): ONLY `qwen/qwen4-35b-a3b` is callable (20
 - **S1 prompt:** two worked FORMAT examples (placeholder `<SYMBOL>`, a real essence id), the rejected forms named (`BOOK:D 1`, `BOOK:3` with no id, `UNCHECKED`, an id from another point), and "no invented numbers or thresholds".
 - **Log:** call_log now has `secs` per call (all tries).
 
+## Flow v3 (2026-12-21, owner "yes council fixes"; supersedes seat and call numbers above)
+- **Seats now:** qwen/qwen4-35b-a3b, poolside/laguna-xs-2.1, nvidia/nemotron-3.5-lightning-30b-a3b, nvidia/nemotron-3-nano-omni-30b-a3b-reasoning (2 NVIDIA = the maximum). **Reserves, in order:** thinkingmachines/inkling-2-small, thinkingmachines/inkling-2-mini. Why: inkling-2-small got HTTP 529 in both pilots, so it moved to reserve; omni replaces it (it passed the 1-line probe, has never answered a real prompt: UNCHECKED). Known weak spots: laguna cited no ids in pilot 2 and called a portfolio rule SUPPORTED; lightning invented thresholds.
+- **Streaming reads (default ON, `--no-stream` to turn off):** `stream:true`, so the timeout is an IDLE timeout (90 s of silence between chunks) plus a hard 420 s per try (not retried: too slow). HTTP 400/422 on stream falls back to one non-stream read. UNCHECKED whether these models stream; each call_log record has `stream` true/false, `tries`, `secs`, `finish`, `content_chars`, `reasoning_chars`.
+- **Call cap 12 logical calls, 36 HTTP tries** (3 per call). Expected 8 to 10 (4 S1 + <=2 backfill + <=4 S2); advisory 4 to 6. Job ceiling 90 min (worst case, never expected).
+- **Advisory mode** unchanged: exactly 2 valid answers = ADVISORY, NOT CONSENT, S2 skipped, side-by-side table, no chairman input, no Opus verdicts. <2 = FAILED, exit 1.
+
 ## Pipeline (from design v0, unchanged)
 Seats: see "Seats and health" (4 target, 3 minimum, health pre-check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
 Note for S1/S2 with packets: 8 companies per answer means longer replies; S1 max_tokens 2000 may be too small. UNCHECKED, decide at build (budget stays 8 calls).

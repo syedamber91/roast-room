@@ -261,3 +261,80 @@ def test_s1_prompt_has_worked_examples_with_a_real_id_and_the_rejected_forms():
     assert "AAA |" not in f and "BBB |" not in f
     assert "'BOOK:D 1'" in f and "no id" in f and "invent numbers" in f
     assert "BOOK:1 " not in s1_format([], set()).split("Format examples")[1]  # no ids known: no BOOK example, no crash
+
+
+def _sse(*chunks, done=True):
+    out = [": keepalive", ""]
+    for c in chunks:
+        out += ["data: " + json.dumps(c), ""]
+    return out + (["data: [DONE]"] if done else [])
+
+
+def test_assemble_sse_folds_content_reasoning_and_finish():
+    from data_council.nvidia_call import assemble_sse
+    lines = _sse({"choices": [{"delta": {"reasoning_content": "think "}}]},
+                 {"choices": [{"delta": {"content": "AAA | "}}]},
+                 {"choices": [{"delta": {"content": "SUPPORTED"}, "finish_reason": "stop"}]})
+    r = assemble_sse([x.encode() for x in lines])
+    msg = r["choices"][0]
+    assert msg["message"]["content"] == "AAA | SUPPORTED" and msg["message"]["reasoning_content"] == "think " and msg["finish_reason"] == "stop"
+    import pytest as _p
+    with _p.raises(ValueError):
+        assemble_sse([": only keepalive", "", "data: [DONE]"])
+
+
+def test_assemble_sse_hard_max_seconds_uses_the_clock():
+    from data_council.nvidia_call import MaxSecondsExceeded, assemble_sse
+    ticks = iter([0, 1, 500])
+    import pytest as _p
+    with _p.raises(MaxSecondsExceeded):
+        assemble_sse(_sse({"choices": [{"delta": {"content": "a"}}]}, {"choices": [{"delta": {"content": "b"}}]}), now=lambda: next(ticks), max_seconds=420)
+
+
+def test_streaming_call_logs_stream_secs_and_is_retried_on_idle_timeout_but_not_on_max_seconds():
+    import urllib.error
+    from data_council.nvidia_call import MaxSecondsExceeded, make_call_fn
+    ok = {"choices": [{"message": {"content": "hi", "reasoning_content": "rr"}, "finish_reason": "stop"}]}
+    seq = iter([TimeoutError("idle"), ok])
+    log = []
+
+    def stream(u, h, p, t):
+        r = next(seq)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    b = Budget()
+    call = make_call_fn(b, stream_fn=stream, sleep_fn=lambda s: None, api_key="K", log=log)
+    assert call("m", "p", 10) == ("hi", "") and log[0]["tries"] == 2 and log[0]["stream"] is True and "secs" in log[0]
+
+    def slow(u, h, p, t):
+        raise MaxSecondsExceeded("max_seconds")
+    b2 = Budget()
+    out = make_call_fn(b2, stream_fn=slow, sleep_fn=lambda s: None, api_key="K")("m", "p", 10)
+    assert out[0] is None and b2.attempts == 1  # too slow: not retried
+
+
+def test_stream_refused_falls_back_to_one_non_stream_read():
+    import urllib.error
+    from data_council.nvidia_call import make_call_fn
+    log = []
+
+    def stream(u, h, p, t):
+        raise urllib.error.HTTPError(u, 400, "stream not supported", {}, None)
+
+    def post(u, h, p, t):
+        assert "stream" not in p
+        return {"choices": [{"message": {"content": "plain"}, "finish_reason": "stop"}]}
+    b = Budget()
+    call = make_call_fn(b, post_fn=post, stream_fn=stream, sleep_fn=lambda s: None, api_key="K", log=log)
+    assert call("m", "p", 10) == ("plain", "") and log[0]["stream"] is False and log[0]["tries"] == 2 and b.attempts == 2
+
+
+def test_budget_cap_12_calls_36_tries_and_seats_and_reserves():
+    import importlib.util
+    here = pathlib.Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("council_run4", here / "council_run.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+    assert cr.MAX_CALLS == 12 and sum(s.startswith("nvidia/") for s in cr.SEATS) == 2
+    assert cr.RESERVES[0] == "thinkingmachines/inkling-2-small"

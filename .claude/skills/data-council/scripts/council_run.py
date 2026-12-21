@@ -19,9 +19,11 @@ from data_council.runner import chairman_input, run_council  # noqa: E402
 # run 50751078266 (8 ids, 1 try, 180 s): callable = lightning, inkling-2-small, inkling-2-mini, laguna-xs-2.1, nano-omni; failed = nemotron-3-ultra (400 DEGRADED),
 # glm-5.3-flash and kimi-k3.1-pro (timeout). The probe proved only a 1-line reply works, NOT answer quality (laguna may lean code: UNCHECKED on prose).
 # Four distinct labs, max 2 from NVIDIA. Reserves are health-checked only if a primary is dead.
-SEATS = ["qwen/qwen4-35b-a3b", "thinkingmachines/inkling-2-small", "poolside/laguna-xs-2.1", "nvidia/nemotron-3.5-lightning-30b-a3b"]
-RESERVES = ["thinkingmachines/inkling-2-mini", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"]
-N_SEATS, MIN_SEATS = 4, 3
+SEATS = ["qwen/qwen4-35b-a3b", "poolside/laguna-xs-2.1", "nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"]
+RESERVES = ["thinkingmachines/inkling-2-small", "thinkingmachines/inkling-2-mini"]
+# Why this list (pilots 1-2): inkling-2-small got HTTP 529 in both pilots, so it is a reserve. omni replaces it (precheck ok, never answered yet: UNCHECKED).
+# NVIDIA seats = 2 (lightning, omni), the maximum. laguna's answers are weak/variable (no ids in pilot 2); lightning invented thresholds in pilot 2. Quality UNCHECKED.
+N_SEATS, MIN_SEATS, MAX_CALLS = 4, 3, 12
 # Pilots 1-2: reasoning models hit finish=length with ZERO content at 6000/8000 (inkling-mini 20.5k reasoning chars, lightning 29.9k). 16000 for both stages (owner, 2026-12-21).
 # Risk: a longer generation can pass the 180 s read timeout (non-streaming). UNCHECKED.
 S1_TOKENS, S2_TOKENS = 16000, 16000
@@ -77,6 +79,7 @@ def main(argv=None):
     ap.add_argument("--seed", default="0")
     ap.add_argument("--seats", default=",".join(SEATS), help="candidate ids, best first; up to 4 healthy ones sit, 3 is the minimum")
     ap.add_argument("--reserves", default=",".join(RESERVES))
+    ap.add_argument("--no-stream", action="store_true", help="read each reply in one go (180 s silent timeout) instead of streaming")
     ap.add_argument("--min-seats", type=int, default=MIN_SEATS)
     a = ap.parse_args(argv)
     qd = pathlib.Path(a.questions_dir)
@@ -94,10 +97,9 @@ def main(argv=None):
         return 2
     from data_council.nvidia_call import make_call_fn
     seats, reserves = cands[:N_SEATS], cands[N_SEATS:] + reserves
-    total = len(seats) + min(len(reserves), len(seats)) + len(seats)  # S1 seats + backfills (each failure needs a reserve) + S2 per answer
-    budget = Budget(max_calls=total, max_attempts=3 * total)
+    budget = Budget(max_calls=MAX_CALLS, max_attempts=3 * MAX_CALLS)  # 4 S1 + <=2 backfills + <=4 S2 = 10 expected; 12 is the hard cap, 36 HTTP tries
     call_log = []
-    call_fn = make_call_fn(budget, log=call_log, extra_by_model=EXTRA_BODY)
+    call_fn = make_call_fn(budget, log=call_log, extra_by_model=EXTRA_BODY, stream=not a.no_stream)
     members = run_council(text, symbols, ids, seats, call_fn, budget, a.seed, S1_TOKENS, S2_TOKENS, TOKEN_OVERRIDES, reserves)
     members["call_log"] = call_log
     members["candidates"] = cands + reserves

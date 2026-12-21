@@ -1,6 +1,9 @@
 """Standalone NVIDIA chat caller (stdlib only; identical in the Roast Room copy). 3 tries per call; retries 429/500/502/503/504/529 and
 timeouts/transport errors with backoff; every HTTP try is counted in the Budget. Key from env or $SOIC_ROOT/.env, never printed.
-Each call appends one record to `log` (model, tries, status, finish, content_chars, reasoning_chars)."""
+STREAMING (default ON, `stream=True`): the reply arrives as server-sent chunks, so the socket timeout is an IDLE timeout (silence between
+chunks, `idle_seconds`) instead of one long silent wait for the whole answer, plus a hard `max_seconds` per try. If the endpoint refuses
+`stream` (HTTP 400/422) the call falls back to one non-stream read. UNCHECKED: whether these models stream; pilot 3 shows it in call_log.
+Each call appends one record to `log` (model, tries, status, finish, content_chars, reasoning_chars, secs, stream)."""
 import json
 import os
 import time
@@ -28,13 +31,56 @@ def _http_post(url, headers, payload, timeout):
         return json.loads(r.read())
 
 
-def make_call_fn(budget, timeout_seconds=180, post_fn=None, sleep_fn=time.sleep, api_key=None, log=None, extra_by_model=None):
+class MaxSecondsExceeded(TimeoutError):
+    """One streamed try ran past MAX_SECONDS: the model is too slow for this prompt, retrying will not help."""
+
+
+IDLE_SECONDS = 90   # silence between chunks that counts as a stall
+MAX_SECONDS = 420   # hard ceiling for one streamed try (16000 tokens at >=40 tok/s)
+
+
+def assemble_sse(lines, now=time.monotonic, max_seconds=MAX_SECONDS):
+    """Fold server-sent chunks into one non-stream-shaped reply. Pure: `lines` is any iterable of bytes/str lines."""
+    t0, content, reasoning, finish, n = now(), [], [], None, 0
+    for raw in lines:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue  # blank lines and ": keepalive" comments
+        body = line[5:].strip()
+        if body == "[DONE]":
+            break
+        for ch in json.loads(body).get("choices", []):
+            d = ch.get("delta") or {}
+            content.append(d.get("content") or "")
+            reasoning.append(d.get("reasoning_content") or d.get("reasoning") or "")
+            finish = ch.get("finish_reason") or finish
+            n += 1
+        if now() - t0 > max_seconds:
+            raise MaxSecondsExceeded("max_seconds")
+    if n == 0:
+        raise ValueError("empty stream")
+    return {"choices": [{"message": {"content": "".join(content), "reasoning_content": "".join(reasoning)}, "finish_reason": finish}]}
+
+
+def _http_stream(url, headers, payload, idle_seconds):
+    req = urllib.request.Request(url, data=json.dumps(dict(payload, stream=True)).encode(), headers=headers)
+    with urllib.request.urlopen(req, timeout=idle_seconds) as r:  # the timeout applies to EACH socket read: an idle timeout
+        return assemble_sse(r)
+
+
+def make_call_fn(budget, timeout_seconds=180, post_fn=None, sleep_fn=time.sleep, api_key=None, log=None, extra_by_model=None,
+                 stream=True, stream_fn=None, idle_seconds=IDLE_SECONDS):
     post = post_fn or _http_post
     key = api_key if api_key is not None else resolve_key()
     extra_by_model = extra_by_model or {}
+    # tests inject one transport (post_fn) for either mode; the real run uses _http_stream when streaming
+    streamer = stream_fn or (post_fn if post_fn else None) or (lambda u, h, p, t: _http_stream(u, h, p, idle_seconds))
 
     def call(model, prompt, max_tokens):
-        rec = {"model": model, "tries": 0, "status": None, "finish": None, "content_chars": 0, "reasoning_chars": 0, "secs": 0.0}
+        rec = {"model": model, "tries": 0, "status": None, "finish": None, "content_chars": 0, "reasoning_chars": 0, "secs": 0.0,
+               "stream": bool(stream)}
+        use_stream = bool(stream)
         if log is not None:
             log.append(rec)
         if not key:
@@ -49,7 +95,7 @@ def make_call_fn(budget, timeout_seconds=180, post_fn=None, sleep_fn=time.sleep,
             rec["tries"] += 1
             t0 = time.monotonic()
             try:
-                data = post(URL, headers, payload, timeout_seconds)
+                data = (streamer if use_stream else post)(URL, headers, payload, idle_seconds if use_stream else timeout_seconds)
                 rec["secs"] = round(rec["secs"] + time.monotonic() - t0, 1)
                 ch = data["choices"][0]
                 msg = ch["message"]
@@ -61,11 +107,17 @@ def make_call_fn(budget, timeout_seconds=180, post_fn=None, sleep_fn=time.sleep,
                 rec["secs"] = round(rec["secs"] + time.monotonic() - t0, 1)
                 last = f"http {e.code}"
                 rec["status"] = e.code
+                if use_stream and e.code in (400, 422):  # endpoint refused stream: one non-stream try instead
+                    use_stream, rec["stream"] = False, False
+                    continue
                 if e.code not in RETRY_STATUS:
                     break
             except (urllib.error.URLError, TimeoutError, OSError, KeyError, IndexError, ValueError) as e:
                 rec["secs"] = round(rec["secs"] + time.monotonic() - t0, 1)
                 last = type(e).__name__
+                rec["status"] = last
+                if isinstance(e, MaxSecondsExceeded):
+                    break  # not retried
                 rec["status"] = last
             if i < len(BACKOFF):
                 sleep_fn(BACKOFF[i])
