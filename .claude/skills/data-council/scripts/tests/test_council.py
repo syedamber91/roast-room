@@ -210,3 +210,13 @@ def test_precheck_names_dead_seats_and_budget_scales():
     b = Budget(max_calls=6)
     healthy, fails = precheck(["ok1", "dead1", "ok2", "dead2"], call, b)
     assert healthy == ["ok1", "ok2"] and {f["model"] for f in fails} == {"dead1", "dead2"} and b.calls == 4
+
+
+def test_default_seats_are_four_distinct_labs_max_two_nvidia():
+    import importlib.util
+    here = pathlib.Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("council_run3", here / "council_run.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+    assert len(cr.SEATS) == 4 and len(set(cr.SEATS)) == 4 and sum(s.startswith("nvidia/") for s in cr.SEATS) <= 2
+    assert cr.S1_TOKENS >= 6000 and cr.PRECHECK_TOKENS >= 1000

@@ -15,10 +15,14 @@ from data_council import guard, packet, tags  # noqa: E402
 from data_council.budget import Budget  # noqa: E402
 from data_council.runner import chairman_input, run_council  # noqa: E402
 
-# Model check 2026-12-21 (run 50747942421): ONLY qwen/qwen4-35b-a3b callable. nemotron-3-super, deepseek-v4.1-flash, gemma-4-31b-it,
-# diffusiongemma = 410 end of life; minimax-m3.1-flash timed out at 180 s. So no default list: pass probed ids with --seats.
-SEATS = ["qwen/qwen4-35b-a3b"]
+# Probes 2026-12-21: run 50747942421 (qwen4 callable; nemotron-3-super, deepseek-v4.1, gemma-4, diffusiongemma = 410 EOL; minimax timeout) and
+# run 50751078266 (8 ids, 1 try, 180 s): callable = lightning, inkling-2-small, inkling-2-mini, laguna-xs-2.1, nano-omni; failed = nemotron-3-ultra (400 DEGRADED),
+# glm-5.3-flash and kimi-k3.1-pro (timeout). The probe proved only a 1-line reply works, NOT answer quality (laguna may lean code: UNCHECKED on prose).
+# Four distinct labs, max 2 from NVIDIA. Reserves are health-checked only if a primary is dead.
+SEATS = ["qwen/qwen4-35b-a3b", "thinkingmachines/inkling-2-small", "poolside/laguna-xs-2.1", "nvidia/nemotron-3.5-lightning-30b-a3b"]
+RESERVES = ["thinkingmachines/inkling-2-mini", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"]
 N_SEATS, MIN_SEATS = 4, 3
+S1_TOKENS, S2_TOKENS, PRECHECK_TOKENS = 6000, 4000, 1000  # reasoning models burn tokens before the answer; empty content + finish=length is named "length"
 
 
 def build_inputs(question_path, rows_path, essence_path, seed, glossary_path=None):
@@ -61,6 +65,7 @@ def main(argv=None):
     ap.add_argument("--glossary", default="", help="optional plain-definitions file (none shipped in this public repo)")
     ap.add_argument("--seed", default="0")
     ap.add_argument("--seats", default=",".join(SEATS), help="candidate ids, best first; up to 4 healthy ones sit, 3 is the minimum")
+    ap.add_argument("--reserves", default=",".join(RESERVES))
     ap.add_argument("--min-seats", type=int, default=MIN_SEATS)
     a = ap.parse_args(argv)
     qd = pathlib.Path(a.questions_dir)
@@ -72,22 +77,28 @@ def main(argv=None):
         print("council: guard refused; 0 calls made:", *problems, sep="\n  ", file=sys.stderr)
         return 2
     cands = [x for x in a.seats.split(",") if x]
-    if len(cands) < a.min_seats:
-        print(f"council: {len(cands)} candidate seats < minimum {a.min_seats}; 0 calls made", file=sys.stderr)
+    reserves = [x for x in a.reserves.split(",") if x and x not in cands]
+    if len(cands) + len(reserves) < a.min_seats:
+        print(f"council: {len(cands) + len(reserves)} candidate seats < minimum {a.min_seats}; 0 calls made", file=sys.stderr)
         return 2
     from data_council.nvidia_call import make_call_fn
     from data_council.runner import precheck
-    budget = Budget(max_calls=len(cands) + 8, max_attempts=3 * (len(cands) + 8))
+    total = len(cands) + len(reserves) + 8  # worst case: every candidate checked, then 8 council calls
+    budget = Budget(max_calls=total, max_attempts=3 * total)
     call_fn = make_call_fn(budget)
-    healthy, pre_fail = precheck(cands, call_fn, budget)
+    healthy, pre_fail = precheck(cands, call_fn, budget, PRECHECK_TOKENS)
+    if len(healthy) < N_SEATS and reserves:  # reserves are checked only when a primary is dead
+        h2, f2 = precheck(reserves, call_fn, budget, PRECHECK_TOKENS)
+        healthy, pre_fail = healthy + h2, pre_fail + f2
     seats = healthy[:N_SEATS]
     if len(seats) < a.min_seats:
         members = {"status": f"FAILED: {len(seats)} healthy seats < {a.min_seats}", "failures": pre_fail, "s1_ok": "0/0", "s2_ok": "0/0",
                    "calls": budget.calls, "http_attempts": budget.attempts, "answers": {}, "verdicts": {}, "rankings": {}}
     else:
-        members = run_council(text, symbols, ids, seats, call_fn, budget, a.seed)
+        members = run_council(text, symbols, ids, seats, call_fn, budget, a.seed, S1_TOKENS, S2_TOKENS)
         members["failures"] = pre_fail + members["failures"]
         members["calls"], members["http_attempts"] = budget.calls, budget.attempts
+    members["seats_sat"] = seats
     members["precheck_candidates"] = cands
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

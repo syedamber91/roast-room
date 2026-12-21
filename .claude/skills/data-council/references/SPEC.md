@@ -59,6 +59,14 @@ Measured today (6 chat calls + 1 GET): ONLY `qwen/qwen4-35b-a3b` is callable (20
 - Not done (owner call): the wiki's 104 pages are NOT fed to members; a thin glossary is. Page content is summaries of third-party books and courses, so wholesale feeding to NVIDIA is not advised.
 - This public copy takes an optional `--glossary` path and ships none (the file lives in the private soic-ladder repo).
 
+## Seats (set 2026-12-21 from probes 50747942421 and 50751078266; supersedes the earlier list)
+- **Primary 4 (distinct labs, 2 NVIDIA max):** `qwen/qwen4-35b-a3b` (Alibaba), `thinkingmachines/inkling-2-small` (Thinking Machines), `poolside/laguna-xs-2.1` (Poolside), `nvidia/nemotron-3.5-lightning-30b-a3b` (NVIDIA). **Reserves:** `thinkingmachines/inkling-2-mini` (same lab as inkling-2-small), `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` (omni + reasoning; doubt). Reserves are health-checked only if a primary is dead.
+- **Failed the probe, not used:** nemotron-3-ultra-550b (400 DEGRADED), glm-5.3-flash and kimi-k3.1-pro (timeouts at 180 s), plus the earlier 410 EOL ids.
+- **What the probe proves:** a one-line reply works (0.35 s to 12.6 s). NOT answer quality. Laguna may lean code (UNCHECKED on prose). Three callable ones also return reasoning text (empty-content risk).
+- **Consent with 4 healthy seats: unchanged, >=3 of 4 valid AND Opus.** With 3 healthy: 3 of 3.
+- **Tokens (reasoning models burn tokens before the answer):** S1 max_tokens 6000, S2 4000, pre-check 1000 (was 200: too small for a reasoning model). Empty content with finish=length is named "length", never silently dropped. Timeout 180 s per call, 3 tries. Prompt 8-12k chars = about 3k input tokens, so not the problem; thinking is. Real answer quality and reasoning burn: UNCHECKED until the first run.
+- **Calls per run:** 4 pre-check + 4 S1 + 4 S2 = 12 when all primaries are healthy; 14 if any primary is dead (both reserves are then checked). Hard cap = candidates + 8 calls, 3 tries each (42 tries max). Job ceiling 45 min.
+
 ## Pipeline (from design v0, unchanged)
 Seats: see "Seats and health" (4 target, 3 minimum, health pre-check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
 Note for S1/S2 with packets: 8 companies per answer means longer replies; S1 max_tokens 2000 may be too small. UNCHECKED, decide at build (budget stays 8 calls).
