@@ -124,7 +124,7 @@ def test_too_few_answers_fails_and_skips_s2():
 def test_call_cap_hard():
     b = Budget(max_calls=5)
     out = run_council("q", SYMS, IDS, SEATS, _good, b, seed="s")
-    assert b.calls == 5 and any(f["reason"] == "cap" for f in out["failures"])
+    assert b.calls == 5 and any(f["reason"] == "call cap" for f in out["failures"])
 
 
 def test_attempt_cap_wrapper():
@@ -304,13 +304,13 @@ def test_streaming_call_logs_stream_secs_and_is_retried_on_idle_timeout_but_not_
             raise r
         return r
     b = Budget()
-    call = make_call_fn(b, stream_fn=stream, sleep_fn=lambda s: None, api_key="K", log=log)
+    call = make_call_fn(b, stream_fn=stream, stream=True, sleep_fn=lambda s: None, api_key="K", log=log)
     assert call("m", "p", 10) == ("hi", "") and log[0]["tries"] == 2 and log[0]["stream"] is True and "secs" in log[0]
 
     def slow(u, h, p, t):
         raise MaxSecondsExceeded("max_seconds")
     b2 = Budget()
-    out = make_call_fn(b2, stream_fn=slow, sleep_fn=lambda s: None, api_key="K")("m", "p", 10)
+    out = make_call_fn(b2, stream_fn=slow, stream=True, sleep_fn=lambda s: None, api_key="K")("m", "p", 10)
     assert out[0] is None and b2.attempts == 1  # too slow: not retried
 
 
@@ -326,7 +326,7 @@ def test_stream_refused_falls_back_to_one_non_stream_read():
         assert "stream" not in p
         return {"choices": [{"message": {"content": "plain"}, "finish_reason": "stop"}]}
     b = Budget()
-    call = make_call_fn(b, post_fn=post, stream_fn=stream, sleep_fn=lambda s: None, api_key="K", log=log)
+    call = make_call_fn(b, post_fn=post, stream_fn=stream, stream=True, sleep_fn=lambda s: None, api_key="K", log=log)
     assert call("m", "p", 10) == ("plain", "") and log[0]["stream"] is False and log[0]["tries"] == 2 and b.attempts == 2
 
 
@@ -338,3 +338,57 @@ def test_budget_cap_12_calls_36_tries_and_seats_and_reserves():
     spec.loader.exec_module(cr)
     assert cr.MAX_CALLS == 12 and sum(s.startswith("nvidia/") for s in cr.SEATS) == 2
     assert cr.RESERVES[0] == "thinkingmachines/inkling-2-small"
+
+
+def test_streaming_is_off_by_default_and_read_timeout_is_300():
+    import inspect
+    from data_council.nvidia_call import make_call_fn
+    sig = inspect.signature(make_call_fn).parameters
+    assert sig["stream"].default is False and sig["timeout_seconds"].default == 300
+    seen = {}
+
+    def post(u, h, p, t):
+        seen.update(p=p, t=t)
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    log = []
+    assert make_call_fn(Budget(), post_fn=post, api_key="K", log=log)("m", "p", 5) == ("ok", "")
+    assert "stream" not in seen["p"] and seen["t"] == 300 and log[0]["stream"] is False
+
+
+def test_deadline_stops_new_calls_and_clips_the_read_timeout():
+    from data_council.budget import Budget as B, BudgetExceeded
+    from data_council.nvidia_call import make_call_fn
+    now = [0.0]
+    b = B(max_calls=5, max_attempts=15, deadline_secs=100, clock=lambda: now[0])
+    seen = []
+
+    def post(u, h, p, t):
+        seen.append(t)
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    call = make_call_fn(b, post_fn=post, api_key="K")
+    now[0] = 70.0
+    assert call("m", "p", 5) == ("ok", "") and seen == [30.0]  # 300 s read clipped to the 30 s left
+    now[0] = 101.0
+    import pytest as _p
+    with _p.raises(BudgetExceeded, match="deadline"):
+        b.take_call()
+    out = run_council("q", SYMS, IDS, ["a", "b", "c"], _good, b, "s")  # after the deadline every call is named, none is made
+    assert out["status"].startswith("FAILED") and {f["reason"] for f in out["failures"]} == {"deadline"}
+
+
+def test_stream_probe_writes_one_record_and_reports_stream_worked(tmp_path):
+    import importlib.util
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("council_run5", root / "council_run.py")
+    cr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cr)
+    ok = {"choices": [{"message": {"content": "READY", "reasoning_content": ""}, "finish_reason": "stop"}]}
+    import os
+    os.environ["NVIDIA_API_KEY"] = "K"
+    try:
+        assert cr.stream_probe("m/x", tmp_path, post_fn=lambda u, h, p, t: ok) == 0
+    finally:
+        del os.environ["NVIDIA_API_KEY"]
+    rec = json.loads((tmp_path / "probe.json").read_text())
+    assert rec["stream_worked"] is True and rec["stream"] is True and rec["reply_head"] == "READY" and rec["model"] == "m/x"

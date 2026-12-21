@@ -24,6 +24,7 @@ RESERVES = ["thinkingmachines/inkling-2-small", "thinkingmachines/inkling-2-mini
 # Why this list (pilots 1-2): inkling-2-small got HTTP 529 in both pilots, so it is a reserve. omni replaces it (precheck ok, never answered yet: UNCHECKED).
 # NVIDIA seats = 2 (lightning, omni), the maximum. laguna's answers are weak/variable (no ids in pilot 2); lightning invented thresholds in pilot 2. Quality UNCHECKED.
 N_SEATS, MIN_SEATS, MAX_CALLS = 4, 3, 12
+DEADLINE_SECS = 40 * 60  # the job ceiling is 45 min; no call starts and no read waits past 40, so results can still be written and pushed
 # Pilots 1-2: reasoning models hit finish=length with ZERO content at 6000/8000 (inkling-mini 20.5k reasoning chars, lightning 29.9k). 16000 for both stages (owner, 2026-12-21).
 # Risk: a longer generation can pass the 180 s read timeout (non-streaming). UNCHECKED.
 S1_TOKENS, S2_TOKENS = 16000, 16000
@@ -68,6 +69,21 @@ def report(members, qid):
     return "\n".join(lines) + "\n"
 
 
+def stream_probe(model, out_dir, post_fn=None):
+    """ONE streamed call (1 NVIDIA call, up to 3 tries) to learn whether stream:true works on this model. Writes probe.json."""
+    from data_council.nvidia_call import make_call_fn
+    budget, log = Budget(max_calls=1, max_attempts=3, deadline_secs=300), []
+    call = make_call_fn(budget, log=log, stream=True, stream_fn=post_fn)
+    text, reason = call(model, "Reply with exactly the single word: READY", 1000)
+    rec = dict(log[0], model=model, reply_head=(text or "")[:40], reason=reason)
+    rec["stream_worked"] = bool(text) and rec.get("stream") is True
+    out = pathlib.Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "probe.json").write_text(json.dumps(rec, indent=1))
+    print(f"stream probe {model}: stream_worked={rec['stream_worked']} secs={rec.get('secs')} tries={rec.get('tries')} finish={rec.get('finish')}")
+    return 0 if rec["stream_worked"] else 1
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--qid", required=True)
@@ -79,9 +95,12 @@ def main(argv=None):
     ap.add_argument("--seed", default="0")
     ap.add_argument("--seats", default=",".join(SEATS), help="candidate ids, best first; up to 4 healthy ones sit, 3 is the minimum")
     ap.add_argument("--reserves", default=",".join(RESERVES))
-    ap.add_argument("--no-stream", action="store_true", help="read each reply in one go (180 s silent timeout) instead of streaming")
+    ap.add_argument("--stream", action="store_true", help="stream replies (idle timeout) instead of one 300 s read; default OFF until proven")
+    ap.add_argument("--stream-probe", default="", help="ONE streamed call to this model id (1 NVIDIA call), writes probe.json, no question")
     ap.add_argument("--min-seats", type=int, default=MIN_SEATS)
     a = ap.parse_args(argv)
+    if a.stream_probe:
+        return stream_probe(a.stream_probe, a.out)
     qd = pathlib.Path(a.questions_dir)
     text, symbols, ids, _ = build_inputs(qd / f"{a.qid}.md", qd / f"{a.qid}.rows.json", a.essence, a.seed, a.glossary or None)
     if not a.rulebook_dir:
@@ -97,9 +116,9 @@ def main(argv=None):
         return 2
     from data_council.nvidia_call import make_call_fn
     seats, reserves = cands[:N_SEATS], cands[N_SEATS:] + reserves
-    budget = Budget(max_calls=MAX_CALLS, max_attempts=3 * MAX_CALLS)  # 4 S1 + <=2 backfills + <=4 S2 = 10 expected; 12 is the hard cap, 36 HTTP tries
+    budget = Budget(max_calls=MAX_CALLS, max_attempts=3 * MAX_CALLS, deadline_secs=DEADLINE_SECS)  # 4 S1 + <=2 backfills + <=4 S2 = 10 expected; 12 hard cap, 36 tries, 40 min wall clock
     call_log = []
-    call_fn = make_call_fn(budget, log=call_log, extra_by_model=EXTRA_BODY, stream=not a.no_stream)
+    call_fn = make_call_fn(budget, log=call_log, extra_by_model=EXTRA_BODY, stream=a.stream)
     members = run_council(text, symbols, ids, seats, call_fn, budget, a.seed, S1_TOKENS, S2_TOKENS, TOKEN_OVERRIDES, reserves)
     members["call_log"] = call_log
     members["candidates"] = cands + reserves

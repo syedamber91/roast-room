@@ -1,6 +1,6 @@
 """Standalone NVIDIA chat caller (stdlib only; identical in the Roast Room copy). 3 tries per call; retries 429/500/502/503/504/529 and
 timeouts/transport errors with backoff; every HTTP try is counted in the Budget. Key from env or $SOIC_ROOT/.env, never printed.
-STREAMING (default ON, `stream=True`): the reply arrives as server-sent chunks, so the socket timeout is an IDLE timeout (silence between
+STREAMING (default OFF, `stream=True` or `--stream`): the reply arrives as server-sent chunks, so the socket timeout is an IDLE timeout (silence between
 chunks, `idle_seconds`) instead of one long silent wait for the whole answer, plus a hard `max_seconds` per try. If the endpoint refuses
 `stream` (HTTP 400/422) the call falls back to one non-stream read. UNCHECKED: whether these models stream; pilot 3 shows it in call_log.
 Each call appends one record to `log` (model, tries, status, finish, content_chars, reasoning_chars, secs, stream)."""
@@ -63,19 +63,19 @@ def assemble_sse(lines, now=time.monotonic, max_seconds=MAX_SECONDS):
     return {"choices": [{"message": {"content": "".join(content), "reasoning_content": "".join(reasoning)}, "finish_reason": finish}]}
 
 
-def _http_stream(url, headers, payload, idle_seconds):
+def _http_stream(url, headers, payload, idle_seconds, max_seconds=MAX_SECONDS):
     req = urllib.request.Request(url, data=json.dumps(dict(payload, stream=True)).encode(), headers=headers)
     with urllib.request.urlopen(req, timeout=idle_seconds) as r:  # the timeout applies to EACH socket read: an idle timeout
-        return assemble_sse(r)
+        return assemble_sse(r, max_seconds=max_seconds)
 
 
-def make_call_fn(budget, timeout_seconds=180, post_fn=None, sleep_fn=time.sleep, api_key=None, log=None, extra_by_model=None,
-                 stream=True, stream_fn=None, idle_seconds=IDLE_SECONDS):
+def make_call_fn(budget, timeout_seconds=300, post_fn=None, sleep_fn=time.sleep, api_key=None, log=None, extra_by_model=None,
+                 stream=False, stream_fn=None, idle_seconds=IDLE_SECONDS):
     post = post_fn or _http_post
     key = api_key if api_key is not None else resolve_key()
     extra_by_model = extra_by_model or {}
     # tests inject one transport (post_fn) for either mode; the real run uses _http_stream when streaming
-    streamer = stream_fn or (post_fn if post_fn else None) or (lambda u, h, p, t: _http_stream(u, h, p, idle_seconds))
+    streamer = stream_fn or (post_fn if post_fn else None) or (lambda u, h, p, t: _http_stream(u, h, p, t, min(MAX_SECONDS, max(5.0, budget.time_left()))))
 
     def call(model, prompt, max_tokens):
         rec = {"model": model, "tries": 0, "status": None, "finish": None, "content_chars": 0, "reasoning_chars": 0, "secs": 0.0,
@@ -95,7 +95,8 @@ def make_call_fn(budget, timeout_seconds=180, post_fn=None, sleep_fn=time.sleep,
             rec["tries"] += 1
             t0 = time.monotonic()
             try:
-                data = (streamer if use_stream else post)(URL, headers, payload, idle_seconds if use_stream else timeout_seconds)
+                left = max(5.0, budget.time_left())  # never read past the run's wall-clock deadline
+                data = (streamer if use_stream else post)(URL, headers, payload, min(idle_seconds if use_stream else timeout_seconds, left))
                 rec["secs"] = round(rec["secs"] + time.monotonic() - t0, 1)
                 ch = data["choices"][0]
                 msg = ch["message"]

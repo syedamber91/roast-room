@@ -82,6 +82,12 @@ Measured today (6 chat calls + 1 GET): ONLY `qwen/qwen4-35b-a3b` is callable (20
 - **Call cap 12 logical calls, 36 HTTP tries** (3 per call). Expected 8 to 10 (4 S1 + <=2 backfill + <=4 S2); advisory 4 to 6. Job ceiling 90 min (worst case, never expected).
 - **Advisory mode** unchanged: exactly 2 valid answers = ADVISORY, NOT CONSENT, S2 skipped, side-by-side table, no chairman input, no Opus verdicts. <2 = FAILED, exit 1.
 
+## Flow v4 (2026-12-21, parent message after owner "yes council fixes"; overrides v3 where it differs)
+- **Streaming is OFF by default** until proven. Turn on with job option `stream=1` (script flag `--stream`): idle timeout 90 s between chunks + 420 s hard per try; HTTP 400/422 falls back to a normal read. Default read = ONE 300 s read per try (was 180 s), 3 tries, backoff 5 s then 20 s.
+- **Wall clock:** `DEADLINE_SECS` = 40 min. No call starts and no read waits past it (each read timeout is clipped to the time left); calls cut off are named `deadline` in failures. Job ceiling stays 45 min. Worst case without the deadline would be 3 x 300 s + 25 s = 925 s per call, x up to 3 S1 rounds + S2 = about 62 min: the deadline is what keeps 45 true. A run that hits it ends as FAILED or ADVISORY with the reasons named, not silently.
+- **Stream probe:** job string `council` with `companies=stream-probe|seats=<one model id>` makes ONE streamed call (hard cap 1 call, 3 tries, 5 min), writes `docs/council/results/stream-probe/probe.json` (stream_worked, secs, tries, finish, reply head). No question, no Opus.
+- **Seats and reserves:** as v3 (qwen, laguna, lightning, omni; reserves inkling-2-small, inkling-2-mini). Job ceiling back to 45.
+
 ## Pipeline (from design v0, unchanged)
 Seats: see "Seats and health" (4 target, 3 minimum, health pre-check). S1 answer, S2 anonymous rank of the OTHER 3 (per-ranker shuffle, exact-permutation parse, no re-prompt), chairman = Opus via parent, sees no model names. Budget 8 NVIDIA calls, cap 24 HTTP attempts, 0 Opus in the job.
 Note for S1/S2 with packets: 8 companies per answer means longer replies; S1 max_tokens 2000 may be too small. UNCHECKED, decide at build (budget stays 8 calls).

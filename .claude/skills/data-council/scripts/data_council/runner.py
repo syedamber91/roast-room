@@ -35,12 +35,12 @@ S2_FORMAT = ("Score each answer 1-5 on: uses only given ids, answers the questio
 def _ask(call_fn, budget, model, prompt, max_tokens, stage):
     try:
         budget.take_call()
-    except BudgetExceeded:
-        return None, {"model": model, "stage": stage, "reason": "cap"}
+    except BudgetExceeded as e:
+        return None, {"model": model, "stage": stage, "reason": str(e) or "cap"}  # "call cap" / "deadline"
     try:
         text, reason = call_fn(model, prompt, max_tokens)
-    except BudgetExceeded:
-        return None, {"model": model, "stage": stage, "reason": "attempt cap"}
+    except BudgetExceeded as e:
+        return None, {"model": model, "stage": stage, "reason": str(e) or "attempt cap"}
     if not text or not text.strip():
         return None, {"model": model, "stage": stage, "reason": reason or "empty"}
     return text, None
