@@ -10,11 +10,13 @@ A second skill beside `/roast-room`, NOT a mode of it. Roast Room = named person
 
 Spec: `references/SPEC.md`. Chairman prompt: `references/CHAIRMAN-PROMPT.md`. Essence list: `references/book-essence.md`.
 
+**Old parts (2026-12-22):** this skill does not yet use the per-company evidence files, the number checker or the point checks built in soic-case-study. A run here may not match the newest code there.
+
 ## Steps
 
 1. **Question** lives in `questions/<id>.md` (optional `<id>.rows.json` = per-company rows, see SPEC section c). A line `ITEMS: P1,P2,...` lists the items to judge. Pilot: `questions/q-books-essence-01.md`.
 2. **Guard** runs first, offline: refuses a prompt over 12000 chars, a secret pattern, a quote over 25 words, or a 12-word overlap with a licensed quote (needs `--rulebook-dir`; blank = skipped and said out loud). Refused = 0 NVIDIA calls.
-3. **Run** (VPS, owner typed yes with the exact call count): `python3 scripts/council_run.py --qid <id> --out results/<id> --rulebook-dir <soic-ladder>/rulebook`. Exactly 8 NVIDIA calls (4 answer, 4 anonymous rank), hard cap 24 HTTP tries. Key from env or `$SOIC_ROOT/.env`, never printed. In soic-ladder the same code runs as job `council`.
+3. **Run** (VPS, owner typed yes with the exact call count): `python3 scripts/council_run.py --qid <id> --out results/<id> --rulebook-dir <soic-ladder>/rulebook`. About 8-10 NVIDIA calls (4 answer, up to 2 backfills, up to 4 anonymous rank); hard cap 12 calls, 36 HTTP tries. Key from env or `$SOIC_ROOT/.env`, never printed. In soic-ladder the same code runs as job `council`.
 4. **Chairman** (Opus, ONE read-only Agent call, `model: "opus"`): feed ONLY `results/<id>/chairman_input.json` and the question, with the prompt in `references/CHAIRMAN-PROMPT.md`. Save the page as `results/<id>/collation.md`.
 5. **Report** to the owner: the one page, plus counts (S1 n/4, S2 n/n, failures named). Short sentences.
 

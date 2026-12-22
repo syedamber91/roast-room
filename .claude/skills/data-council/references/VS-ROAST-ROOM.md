@@ -5,7 +5,7 @@ Roast Room source read: github.com/syedamber91/roast-room (public), CLAUDE.md, R
 | | Roast Room council | Data-review council (this repo) |
 |---|---|---|
 | Job | Debate ONE founder decision ("should I hire / raise / pivot") | Review whether our pulled data supports "these companies are worth investing in", and which book concept has concrete backing |
-| Members | Personas: Bezos, Graham, Hormozi, Buffett etc. (12 seats + `council-soic`, `council-analyst`). Each is a Claude sub-agent reasoning like a person from a "brain" built from public work | 4 free NVIDIA models (nemotron, qwen4, deepseek, gemma). No persona. Same prompt for all |
+| Members | Personas: Bezos, Graham, Hormozi, Buffett etc. (12 seats + `council-soic`, `council-analyst`). Each is a Claude sub-agent reasoning like a person from a "brain" built from public work | 4 free NVIDIA models (qwen4, laguna-xs, nemotron lightning, nemotron omni; ids in `scripts/council_run.py`). No persona. Same prompt for all |
 | Where it runs | Claude Code, your Claude plan, no API key | VPS job `council` in soic_run.sh, NVIDIA key from `$SOIC_ROOT/.env` |
 | Stages | 3 rounds: open, debate (they read each other with names), ratify | S1 answer alone, S2 anonymous rank of the OTHER answers, Opus chairman collates |
 | Anonymous? | No. Named seats argue | Yes. Labels shuffled, chairman sees no model names |
